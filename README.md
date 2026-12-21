@@ -14,6 +14,126 @@
 
 ---
 
+## 60-Second Quickstart
+
+Nexus proves whether a signal reached its destination. The first-run demo sends a
+sample OpenHear door knock to a simulated wristband and shows three stages: what was
+detected, what was sent, and what the device confirmed.
+
+```bash
+git clone https://github.com/ljbudgie/nexus-ai-hub
+cd nexus-ai-hub
+pip install -e .
+nexus demo knock
+```
+
+No submodules are needed (`git clone` without `--recurse-submodules` is enough), and no
+API keys or models are needed. Expected output:
+
+```text
+Nexus demo: sample knock
+========================
+
+1. Detected:  openhear detected door knock (confidence 0.97).
+   Facts:       Someone knocked at the front door
+   Event id:    evt_...
+   Detected at: 2026-...Z
+   Payload hash: 678e351c79c80a07ba257693157dd8fa247d98fb16e2c8053c4f88cfdeb121d7
+
+2. Sent:      Sent event evt_... to simulated-wristband.
+   Device can confirm playback: yes
+
+3. Confirmed: The device confirmed it played the double_pulse haptic pattern.
+   Status:    confirmed
+   Confirmer: simulated-wristband (device)
+   Haptic pattern: double_pulse
+
+Receipt rcpt_... (schema 1.0, sha256): verified
+```
+
+If the device cannot confirm playback, Nexus says so instead of assuming delivery:
+
+```bash
+nexus demo knock --unconfirmed
+```
+
+```text
+3. Unconfirmed: The alert was sent, but this device cannot confirm playback, so Nexus cannot say whether it was felt.
+   Status:    unconfirmed
+```
+
+Add `--json` to either command for machine-readable output containing the event, the
+three stages, and the signed receipt.
+
+### Live check
+
+To check a real device, write a small adapter for it (see below) and pass it to the
+same `OpenHearKnockAdapter`. The trace and receipt have exactly the same shape as the
+simulated demo, so the demo output is the template for the live check.
+
+### Add a second alert
+
+[`examples/second_alert_example.py`](examples/second_alert_example.py) adds a smoke alarm
+and a custom wristband adapter through the documented interface, with no submodules or
+models:
+
+```bash
+python examples/second_alert_example.py
+```
+
+```python
+from nexus_ai_hub import OpenHearKnockAdapter, SimulatedWristbandAdapter
+
+trace = OpenHearKnockAdapter().dispatch(
+    {"event_type": "smoke_alarm", "facts": "Smoke alarm in the kitchen"},
+    SimulatedWristbandAdapter(),
+)
+print(trace.status, trace.receipt_valid)
+```
+
+A device adapter only needs `name`, `capabilities` (including
+`can_confirm_playback: bool`), and `deliver(event) -> DeliveryReceipt`. Any object with
+those members satisfies the `DeviceAdapter` protocol.
+
+### Adapter interface and receipt schema (version 1.0)
+
+| Type | Purpose |
+|------|---------|
+| `PerceptualEvent` | Versioned event: `schema_version`, `event_id`, `timestamp_utc`, `event_type`, `source`, `confidence`, `payload`, `payload_hash`. |
+| `DeliveryReceipt` | Versioned signed envelope: `schema_version`, `receipt_id`, `event_id`, `timestamp_utc`, `source`, `payload_hash`, `status`, `confirmer`, `confirmer_type`, `details`, `signature_algorithm`, `signature`. |
+| `DeviceAdapter` | Receives an event and returns a `DeliveryReceipt`. `SimulatedWristbandAdapter` ships with the package. |
+| `AlertAdapter` | Turns a detection into a `PerceptualEvent` and dispatches it through any `DeviceAdapter`. `OpenHearKnockAdapter` is the reference implementation. |
+
+The same receipt envelope records both kinds of confirmation:
+
+- **Device confirmer** (`confirmer_type: "device"`): `status` is `confirmed`,
+  `unconfirmed`, or `failed`. `confirmer` is the device id or name.
+- **Named-human checkpoint** (`confirmer_type: "human"`): `status` is `sovereign`,
+  `null`, or `ambiguous`. `confirmer` is the named human and their role. Use
+  `human_checkpoint_receipt(...)` to record the outcome a human reached; it never
+  decides for them.
+
+Hashes and signatures use canonical JSON (UTF-8, sorted keys, compact separators), so
+receipts can be verified outside Python. Without a key, `signature` is a deterministic
+SHA-256 digest, which catches accidental change or naive edits but can be recomputed by
+anyone. Pass a shared secret (`key=b"..."`) to sign and verify with HMAC-SHA256 instead.
+`verify_receipt(receipt, key=None, event=None)` checks structure, status rules, and the
+signature, and optionally that the receipt belongs to a given event.
+
+### Compatibility
+
+- Python 3.10, 3.11, 3.12, and 3.13.
+- The core package has no runtime dependencies.
+- No submodules are required for the package, the demo, the examples, or the tests.
+  The five submodules remain optional and are only needed for the wider ecosystem stack.
+- No API keys, accounts, or model connections are required.
+- Running `nexus` with no arguments still starts the local OpenHear WiFi endpoint, as
+  before.
+- Schema version `1.0`. Future incompatible changes will use a new `schema_version`,
+  and verifiers reject versions they do not support.
+
+---
+
 ## 1. Technical Ecosystem Identity
 
 **nexus-ai-hub** is the central orchestration and intelligence layer for a sovereign,
@@ -601,3 +721,13 @@ every layer:
 
 **If a system affects a human life, the human must remain visible, reviewable, and
 sovereign.**
+
+---
+
+## Certification Mark and Licence Notice
+
+The [MIT License](LICENSE) covers the open-source software in this repository only. Use of
+UK Certification Mark `UK00004343685` (registered with the UK Intellectual Property
+Office) and any "Burgess Principle Certified" status remains strictly governed by The
+Burgess Principle Limited's certification regulations. Nothing in the MIT License grants
+any right to use the certification mark or to claim certified status.
